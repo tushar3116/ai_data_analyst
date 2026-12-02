@@ -1,0 +1,10 @@
+pandas
+langchain
+langchain-experimental
+langchain-google-genai
+langchain-community
+langchain-chroma
+langchain-text-splitters
+chromadb
+python-dotenv
+tabulate
