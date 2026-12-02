@@ -27,7 +27,7 @@ from modal.services.llm_provider import is_api_key_configured
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
 
-frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173").strip()
+frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173").strip().rstrip("/")
 allowed_origins = list(
     {
         frontend_url,
