@@ -19,7 +19,7 @@ from backend.app.schemas import (
     HealthResponse,
     UploadResponse,
 )
-from backend.app.state import get_active_session, set_active_dataframe
+from backend.app.state import append_chat_turn, get_active_session, set_active_dataframe
 from modal.services.analyst_agent import ask_dataframe_question
 from modal.services.csv_auditor import audit_dataframe
 from modal.services.llm_provider import is_api_key_configured
@@ -153,8 +153,18 @@ def chat_with_dataset(payload: ChatRequest) -> ChatResponse:
             detail="No CSV dataset is currently loaded. Please upload a CSV file first.",
         )
 
+    history = (
+        [item.model_dump() for item in payload.history]
+        if payload.history is not None
+        else session.chat_history
+    )
+
     try:
-        result = ask_dataframe_question(df=session.df, question=payload.question)
+        result = ask_dataframe_question(
+            df=session.df,
+            question=payload.question,
+            history=history,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -162,6 +172,8 @@ def chat_with_dataset(payload: ChatRequest) -> ChatResponse:
             status_code=500,
             detail=f"Failed to analyze dataset: {exc}",
         ) from exc
+
+    append_chat_turn(payload.question, result["answer"])
 
     return ChatResponse(
         answer=result["answer"],

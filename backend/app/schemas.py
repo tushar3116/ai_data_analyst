@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
 
 class AuditIssue(BaseModel):
-    """Single detected CSV error and corresponding Pandas fix."""
+    """Single detected CSV finding, explanation, and corresponding Pandas fix."""
 
     title: str
     severity: str = "medium"
+    category: str = "data_error"
     column: Optional[str] = None
+    affected_count: Optional[int] = None
+    missing_percentage: Optional[float] = None
+    why_detected: str = ""
     description: str
     rule_applied: str = ""
     pandas_command: str = ""
@@ -46,10 +50,21 @@ class UploadResponse(BaseModel):
     report_markdown: str
 
 
+class ChatMessageItem(BaseModel):
+    """Single historical chat turn for follow-up question context."""
+
+    role: Literal["user", "assistant"]
+    content: str
+
+
 class ChatRequest(BaseModel):
     """Request payload for asking a question about the active dataset."""
 
     question: str = Field(..., min_length=1, description="Natural-language data question")
+    history: Optional[list[ChatMessageItem]] = Field(
+        default=None,
+        description="Optional recent chat turns for follow-up context",
+    )
 
 
 class ChatResponse(BaseModel):

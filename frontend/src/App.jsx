@@ -1,17 +1,26 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
+import MarkdownText from './components/MarkdownText.jsx';
+import { normalizeChatAnswer } from './utils/formatChat.js';
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
 
 const SUGGESTED_QUESTIONS = [
-  'What are the top key insights and summary metrics in this dataset?',
-  'Which columns have missing values and what percentage are missing?',
+  'What are the main insights from this dataset?',
+  'Show missing values in every column.',
+  'Are there any outliers in numeric columns?',
   'Show the top 5 rows or categories by the main numeric column.',
-  'Are there any outliers or unusual values I should investigate?',
 ];
+
+const CATEGORY_LABELS = {
+  data_error: 'Data Error',
+  statistical_observation: 'Observation',
+  dataset_characteristic: 'Characteristic',
+};
 
 export default function App() {
   const fileInputRef = useRef(null);
+  const messagesEndRef = useRef(null);
 
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -23,6 +32,10 @@ export default function App() {
   const [messages, setMessages] = useState([]);
   const [question, setQuestion] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, chatLoading]);
 
   const handleCopy = async (text, id) => {
     try {
@@ -61,8 +74,9 @@ export default function App() {
         },
       ]);
     } catch (err) {
+      const rawDetail = err.response?.data?.detail;
       const detail =
-        err.response?.data?.detail ||
+        (typeof rawDetail === 'string' && rawDetail) ||
         err.message ||
         'Failed to upload CSV. Confirm the FastAPI server is running on port 8000.';
       setUploadError(detail);
@@ -92,6 +106,11 @@ export default function App() {
     const trimmed = (textToSend ?? question).trim();
     if (!trimmed || !auditData || chatLoading) return;
 
+    const historyPayload = messages
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+      .slice(-6)
+      .map((m) => ({ role: m.role, content: m.content }));
+
     const userMsg = { role: 'user', content: trimmed };
     setMessages((prev) => [...prev, userMsg]);
     setQuestion('');
@@ -100,24 +119,28 @@ export default function App() {
     try {
       const response = await axios.post(`${API_BASE_URL}/chat`, {
         question: trimmed,
+        history: historyPayload,
       });
+      const cleanAnswer =
+        normalizeChatAnswer(response.data?.answer) ||
+        'I analyzed the dataset, but no text summary was returned.';
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content: response.data.answer,
-          executedCode: response.data.executed_code || [],
+          content: cleanAnswer,
+          executedCode: Array.isArray(response.data?.executed_code)
+            ? response.data.executed_code
+            : [],
         },
       ]);
     } catch (err) {
+      const rawDetail = err.response?.data?.detail;
       const detail =
-        err.response?.data?.detail ||
+        (typeof rawDetail === 'string' && rawDetail) ||
         err.message ||
         'Failed to get an answer from the analyst agent.';
-      setMessages((prev) => [
-        ...prev,
-        { role: 'error', content: detail },
-      ]);
+      setMessages((prev) => [...prev, { role: 'error', content: detail }]);
     } finally {
       setChatLoading(false);
     }
@@ -161,9 +184,15 @@ export default function App() {
         </div>
       </header>
 
-      {uploadError && <div className="banner banner-error">{uploadError}</div>}
+      {uploadError && (
+        <div className="banner banner-error" role="alert">
+          <strong>Upload Error:</strong> {uploadError}
+        </div>
+      )}
       {auditData?.warning && (
-        <div className="banner banner-warning">{auditData.warning}</div>
+        <div className="banner banner-warning" role="status">
+          <strong>Audit Notice:</strong> {auditData.warning}
+        </div>
       )}
 
       {!auditData ? (
@@ -183,7 +212,7 @@ export default function App() {
             outliers, retrieves cleaning rules via ChromaDB, and unlocks natural-language Q&amp;A.
           </p>
           <button type="button" className="btn btn-secondary" disabled={uploading}>
-            Choose .csv file
+            {uploading ? 'Scanning & Auditing...' : 'Choose .csv file'}
           </button>
         </div>
       ) : (
@@ -251,58 +280,77 @@ export default function App() {
               <div className="panel-body">
                 {activeTab === 'audit' && (
                   <>
-                    <div className="summary-box">{auditData.summary}</div>
+                    <div className="summary-box">
+                      <MarkdownText content={auditData.summary} />
+                    </div>
 
                     {auditData.issues.length === 0 ? (
                       <p style={{ color: 'var(--success)', fontWeight: 600 }}>
-                        No data quality errors were found in this CSV.
+                        No data quality errors or anomalies were found in this CSV.
                       </p>
                     ) : (
                       <div className="issues-list">
-                        {auditData.issues.map((issue, idx) => (
-                          <article key={idx} className="issue-card">
-                            <div className="issue-top">
-                              <span className="issue-title">
-                                {idx + 1}. {issue.title}
-                              </span>
-                              <div className="badge-row">
-                                <span
-                                  className={`badge badge-${
-                                    ['high', 'medium', 'low'].includes(issue.severity)
-                                      ? issue.severity
-                                      : 'medium'
-                                  }`}
-                                >
-                                  {issue.severity}
+                        {auditData.issues.map((issue, idx) => {
+                          const sev = ['high', 'medium', 'low', 'info'].includes(
+                            String(issue.severity).toLowerCase()
+                          )
+                            ? String(issue.severity).toLowerCase()
+                            : 'medium';
+                          const catLabel =
+                            CATEGORY_LABELS[issue.category] || 'Finding';
+                          return (
+                            <article key={idx} className="issue-card">
+                              <div className="issue-top">
+                                <span className="issue-title">
+                                  {idx + 1}. {issue.title}
                                 </span>
-                                {issue.column && (
-                                  <span className="badge badge-meta">col: {issue.column}</span>
-                                )}
-                                {issue.rule_applied && (
-                                  <span className="badge badge-meta">{issue.rule_applied}</span>
-                                )}
-                              </div>
-                            </div>
-                            <p className="issue-desc">{issue.description}</p>
-                            {issue.pandas_command && (
-                              <div className="code-block-wrap">
-                                <div className="code-block-header">
-                                  <span>Pandas Fix Command</span>
-                                  <button
-                                    type="button"
-                                    className="btn btn-secondary btn-xs"
-                                    onClick={() =>
-                                      handleCopy(issue.pandas_command, `issue-${idx}`)
-                                    }
-                                  >
-                                    {copiedId === `issue-${idx}` ? 'Copied!' : 'Copy'}
-                                  </button>
+                                <div className="badge-row">
+                                  <span className={`badge badge-${sev}`}>{sev}</span>
+                                  <span className="badge badge-category">{catLabel}</span>
+                                  {issue.column && (
+                                    <span className="badge badge-meta">col: {issue.column}</span>
+                                  )}
+                                  {issue.affected_count !== null &&
+                                    issue.affected_count !== undefined && (
+                                      <span className="badge badge-meta">
+                                        affected: {issue.affected_count}
+                                        {issue.missing_percentage !== null &&
+                                        issue.missing_percentage !== undefined
+                                          ? ` (${issue.missing_percentage}%)`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  {issue.rule_applied && (
+                                    <span className="badge badge-meta">{issue.rule_applied}</span>
+                                  )}
                                 </div>
-                                <pre className="code-block">{issue.pandas_command}</pre>
                               </div>
-                            )}
-                          </article>
-                        ))}
+                              {issue.why_detected && (
+                                <p className="issue-why">
+                                  <strong>Why detected:</strong> {issue.why_detected}
+                                </p>
+                              )}
+                              <p className="issue-desc">{issue.description}</p>
+                              {issue.pandas_command && (
+                                <div className="code-block-wrap">
+                                  <div className="code-block-header">
+                                    <span>Pandas Command</span>
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-xs"
+                                      onClick={() =>
+                                        handleCopy(issue.pandas_command, `issue-${idx}`)
+                                      }
+                                    >
+                                      {copiedId === `issue-${idx}` ? 'Copied!' : 'Copy'}
+                                    </button>
+                                  </div>
+                                  <pre className="code-block">{issue.pandas_command}</pre>
+                                </div>
+                              )}
+                            </article>
+                          );
+                        })}
                       </div>
                     )}
 
@@ -330,38 +378,46 @@ export default function App() {
                 )}
 
                 {activeTab === 'preview' && (
-                  <div className="table-scroll">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          {auditData.columns.map((col) => (
-                            <th key={col}>
-                              {col}
-                              <span className="col-type">
-                                {auditData.dtypes[col]} ·{' '}
-                                {auditData.audit_stats?.missing_counts?.[col] ?? 0} null
-                              </span>
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {auditData.preview.map((row, rowIdx) => (
-                          <tr key={rowIdx}>
-                            {auditData.columns.map((col) => {
-                              const val = row[col];
-                              const isNull = val === null || val === undefined || val === '';
-                              return (
-                                <td key={col} className={isNull ? 'null-cell' : ''} title={String(val ?? '')}>
-                                  {isNull ? 'null' : String(val)}
-                                </td>
-                              );
-                            })}
+                  auditData.preview.length === 0 ? (
+                    <p className="empty-state">No rows available to preview in this CSV file.</p>
+                  ) : (
+                    <div className="table-scroll">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            {auditData.columns.map((col) => (
+                              <th key={col}>
+                                {col}
+                                <span className="col-type">
+                                  {auditData.dtypes[col]} ·{' '}
+                                  {auditData.audit_stats?.missing_counts?.[col] ?? 0} null
+                                </span>
+                              </th>
+                            ))}
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody>
+                          {auditData.preview.map((row, rowIdx) => (
+                            <tr key={rowIdx}>
+                              {auditData.columns.map((col) => {
+                                const val = row[col];
+                                const isNull = val === null || val === undefined || val === '';
+                                return (
+                                  <td
+                                    key={col}
+                                    className={isNull ? 'null-cell' : ''}
+                                    title={String(val ?? '')}
+                                  >
+                                    {isNull ? 'null' : String(val)}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
                 )}
 
                 {activeTab === 'rules' && (
@@ -369,16 +425,22 @@ export default function App() {
                     <p style={{ margin: '0 0 8px', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
                       Retrieval mode: <strong>{auditData.retrieval_mode}</strong>
                     </p>
-                    {auditData.retrieved_rules.map((rule, idx) => (
-                      <div key={idx} className="rule-card">
-                        <div>
-                          <strong>{rule.rule_id}</strong> — {rule.title}
+                    {auditData.retrieved_rules.length === 0 ? (
+                      <p className="empty-state">
+                        No cleaning rules were triggered because no data anomalies were detected.
+                      </p>
+                    ) : (
+                      auditData.retrieved_rules.map((rule, idx) => (
+                        <div key={idx} className="rule-card">
+                          <div>
+                            <strong>{rule.rule_id}</strong> — {rule.title}
+                          </div>
+                          <p style={{ margin: '6px 0 0', color: '#cbd5e1', whiteSpace: 'pre-wrap' }}>
+                            {rule.content}
+                          </p>
                         </div>
-                        <p style={{ margin: '6px 0 0', color: '#cbd5e1', whiteSpace: 'pre-wrap' }}>
-                          {rule.content}
-                        </p>
-                      </div>
-                    ))}
+                      ))
+                    )}
                   </div>
                 )}
               </div>
@@ -404,7 +466,11 @@ export default function App() {
                         : 'msg-assistant'
                     }`}
                   >
-                    <div>{msg.content}</div>
+                    {msg.role === 'assistant' ? (
+                      <MarkdownText content={normalizeChatAnswer(msg.content)} />
+                    ) : (
+                      <div>{normalizeChatAnswer(msg.content)}</div>
+                    )}
                     {msg.executedCode && msg.executedCode.length > 0 && (
                       <details className="msg-code-details">
                         <summary>View executed Pandas code ({msg.executedCode.length})</summary>
@@ -436,10 +502,11 @@ export default function App() {
                 )}
 
                 {chatLoading && (
-                  <div className="msg msg-assistant" style={{ color: 'var(--text-muted)' }}>
-                    Running Pandas computations...
+                  <div className="msg msg-assistant chat-loading">
+                    <span className="pulse-dot" /> Running Pandas computations...
                   </div>
                 )}
+                <div ref={messagesEndRef} />
               </div>
 
               <form className="chat-form" onSubmit={handleChatSubmit}>
@@ -456,7 +523,7 @@ export default function App() {
                   className="btn btn-primary"
                   disabled={chatLoading || !question.trim()}
                 >
-                  Ask
+                  {chatLoading ? 'Thinking...' : 'Ask'}
                 </button>
               </form>
             </section>

@@ -1,29 +1,41 @@
 [RULE-001] Missing Values in Numeric Columns
-When numeric columns (int64, float64) have missing values (NaN/null), inspect skewness first. If skewed or containing outliers, impute with median: `df['col'] = df['col'].fillna(df['col'].median())`. If roughly symmetric, mean imputation can be used: `df['col'] = df['col'].fillna(df['col'].mean())`. If more than 50% of values are missing and the column is non-essential, consider dropping the column: `df = df.drop(columns=['col'])`.
+When numeric columns (int64, float64) have missing values (NaN/null), inspect skewness and distribution first. If skewed or containing outliers, impute with the median because it resists distortion from extreme values: `df['col'] = df['col'].fillna(df['col'].median())`. If roughly symmetric, mean imputation is appropriate: `df['col'] = df['col'].fillna(df['col'].mean())`. Never drop rows blindly when missingness is moderate; explain the row-loss impact first.
 
 [RULE-002] Missing Values in Categorical or Text Columns
-When categorical or object/string columns have missing values, fill with the mode (most frequent value) for low-cardinality categories: `df['col'] = df['col'].fillna(df['col'].mode()[0])`, or use an explicit sentinel label like `'Unknown'`: `df['col'] = df['col'].fillna('Unknown')`. Never impute categorical identifiers (e.g., IDs, emails) with mode; drop rows with missing primary keys: `df = df.dropna(subset=['id_col'])`.
+When categorical or object/string columns have missing values, fill low-cardinality categories with the mode: `df['col'] = df['col'].fillna(df['col'].mode()[0])`, or preserve missingness explicitly using a sentinel like `'Unknown'`: `df['col'] = df['col'].fillna('Unknown')`. Never impute unique identifiers (such as IDs or emails) with mode; inspect or drop rows missing primary keys only after noting the impact: `df = df.dropna(subset=['id_col'])`.
 
 [RULE-003] Duplicate Rows and Duplicate Primary Keys
-Exact duplicate rows inflate counts and bias aggregations. Detect duplicates with `df.duplicated().sum()` and remove exact duplicates while keeping the first occurrence: `df = df.drop_duplicates().reset_index(drop=True)`. For duplicate business keys or IDs, inspect conflicts and deduplicate on key columns: `df = df.drop_duplicates(subset=['key_col'], keep='last').reset_index(drop=True)`.
+Exact duplicate rows inflate record counts and bias averages or totals. Detect duplicates with `df.duplicated().sum()` and remove exact duplicates while keeping the first occurrence: `df = df.drop_duplicates().reset_index(drop=True)`. For identifier columns, verify uniqueness with `df['id_col'].is_unique` and resolve key conflicts before deduplicating.
 
 [RULE-004] Incorrect Data Types (Numeric Stored as String/Object)
-Columns containing numbers formatted with currency symbols (`$`, `€`), commas (`1,200`), percentages (`45%`), or whitespace are often loaded as `object` dtype. Strip formatting characters and convert safely with `errors='coerce'`: `df['col'] = pd.to_numeric(df['col'].astype(str).str.replace(r'[$,%\s]', '', regex=True), errors='coerce')`.
+Columns containing numbers formatted with currency symbols (`$`, `€`), commas (`1,200`), percentages (`45%`), or whitespace load as `object` dtype and block arithmetic. Strip formatting characters and parse safely with `errors='coerce'`: `df['col'] = pd.to_numeric(df['col'].astype(str).str.replace(r'[$,%\s,]', '', regex=True), errors='coerce')`.
 
 [RULE-005] Incorrect Data Types (Dates Stored as String/Object)
 Date or timestamp columns loaded as `object` cannot support time-series filtering or resampling. Parse them cleanly with `df['date_col'] = pd.to_datetime(df['date_col'], errors='coerce')`, then inspect any `NaT` rows produced by invalid date formats.
 
 [RULE-006] Leading/Trailing Whitespace and Inconsistent String Casing
-String columns often contain hidden whitespace (`" Apple "`) or inconsistent casing (`"apple"`, `"Apple"`, `"APPLE"`), causing spurious distinct categories in `groupby` operations. Normalize text columns with `df['col'] = df['col'].astype(str).str.strip().str.title()` (or `.str.lower()` for emails/codes).
+String columns often contain hidden leading/trailing whitespace (`" Name "`) or inconsistent casing (`"male"`, `"Male"`), causing spurious distinct categories in `groupby` operations. Strip whitespace without overwriting nulls: `df['col'] = df['col'].where(df['col'].isna(), df['col'].astype(str).str.strip())`, and standardize casing when appropriate with `.str.lower()` or `.str.title()`.
 
 [RULE-007] Constant or Zero-Variance Columns
-Columns with only a single unique value (`nunique(dropna=False) <= 1`) carry no analytical signal and can be dropped: `df = df.drop(columns=['constant_col'])`.
+Columns with only a single unique value (`nunique(dropna=False) <= 1`) carry no analytical variance. Confirm the column is not an expected constant metadata field before dropping: `df = df.drop(columns=['constant_col'])`.
 
-[RULE-008] Outlier and Impossible Value Detection
-Check numeric summaries (`min`, `max`, `mean`, `std`, IQR) for impossible domain values such as negative prices, negative ages, negative quantities, or extreme spikes beyond `[Q1 - 1.5*IQR, Q3 + 1.5*IQR]`. Flag or clip/filter impossible values, e.g. `df = df[df['price'] >= 0]` or `df['col'] = df['col'].clip(lower=q_low, upper=q_high)`.
+[RULE-008] Domain-Invalid Negative or Out-of-Range Values
+Numeric columns representing inherently non-negative quantities (such as `Age`, `Fare`, `Price`, `Quantity`, `SibSp`, `Parch`, `Count`, `Amount`) should not contain negative values. Inspect affected rows first (`df[df['col'] < 0]`) and filter or correct invalid entries rather than silently overwriting them: `df = df[df['col'].isna() | (df['col'] >= 0)]`.
 
 [RULE-009] Messy or Non-Standard Column Names
-Column headers containing spaces, mixed casing, or special characters complicate programmatic analysis. Standardize column names to snake_case: `df.columns = df.columns.str.strip().str.lower().str.replace(r'[^a-z0-9]+', '_', regex=True).str.strip('_')`.
+Column headers containing spaces, leading/trailing whitespace, or special characters complicate programmatic queries. Standardize headers to snake_case only if downstream code expects normalized names: `df.columns = df.columns.str.strip().str.lower().str.replace(r'[^a-z0-9]+', '_', regex=True).str.strip('_')`.
 
-[RULE-010] Empty Rows and Empty Columns
-Rows or columns that are 100% null provide no data and distort row/column counts. Remove completely empty rows and columns with `df = df.dropna(how='all').dropna(axis=1, how='all')`.
+[RULE-010] Empty Rows and Completely Empty Columns
+Rows or columns that are 100% null provide no information and distort counts. Remove completely empty rows and columns with `df = df.dropna(how='all').dropna(axis=1, how='all')`.
+
+[RULE-011] Statistical Outliers and Skewed Numeric Distributions
+Values outside `[Q1 - 1.5*IQR, Q3 + 1.5*IQR]` or strongly skewed distributions (`|skew| > 1.0`) are often legitimate real-world variation (e.g., high ticket fares or wide age ranges) rather than data errors. Inspect extreme values before capping (`df['col'].clip(lower=q1 - 1.5*iqr, upper=q3 + 1.5*iqr)`) or applying a log transform, and prefer median-based summaries over mean.
+
+[RULE-012] High-Missingness / Naturally Sparse Columns
+Columns missing more than 50% of values (such as optional Cabin, Notes, or Secondary Address fields) should NOT have rows dropped, as that would discard most of the dataset. Instead, either derive a presence indicator (`df['has_col'] = df['col'].notna().astype(int)`), fill with `'Unknown'`, or drop the column (`df = df.drop(columns=['col'])`) only if it is unnecessary for your analysis.
+
+[RULE-013] Unique Identifiers and High-Cardinality Text Columns
+Columns where every non-null value is unique (e.g., `PassengerId`) or nearly unique (`Name`, `Ticket`) act as record identifiers rather than grouping categories. Verify uniqueness (`df['id_col'].is_unique`) and exclude high-cardinality identifiers from aggregate or machine-learning features unless engineered (e.g., extracting titles or prefixes).
+
+[RULE-014] Binary and Discrete Categorical Value Validation
+Binary flags (e.g., `Survived` with `{0, 1}`) and discrete class/category columns (e.g., `Pclass`, `Sex`, `Embarked`) should be verified with `df['col'].value_counts(dropna=False)` to confirm only expected categories exist and check whether missing or rare categories require imputation or grouping.
